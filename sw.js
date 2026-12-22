@@ -1,11 +1,11 @@
-const CACHE = 'nightstand-v1';
+const CACHE = 'nightstand-v2';
 
 // Files to cache for offline use
 const OFFLINE_FILES = [
-  '/nightstand/',
-  '/nightstand/index.html',
-  '/nightstand/manifest.json',
-  'https://fonts.googleapis.com/css2?family=Outfit:wght=100;200;300;400&family=DM+Sans:wght=300;400&display=swap'
+  './',
+  './index.html',
+  './manifest.json',
+  'https://fonts.googleapis.com/css2?family=Outfit:wght@100;200;300;400&family=DM+Sans:wght@300;400&display=swap'
 ];
 
 // Install — cache core files
@@ -22,7 +22,7 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys().then(keys =>
-      Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))
+      Promise.all(keys.filter(k => k.startsWith('nightstand-') && k !== CACHE).map(k => caches.delete(k)))
     ).then(() => self.clients.claim())
   );
 });
