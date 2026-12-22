@@ -222,17 +222,19 @@
 
   .radar-footer {
     display: flex;
-    gap: 2rem;
+    flex-direction: column;
+    gap: 0.3rem;
     align-items: center;
   }
 
   #radarTimestamp {
     font-family: 'Outfit', sans-serif;
-    font-weight: 200;
-    font-size: 0.9rem;
-    color: var(--dim-text);
-    letter-spacing: 0.08em;
-    min-width: 120px;
+    font-weight: 300;
+    font-size: clamp(1.8rem, 5vw, 3rem);
+    line-height: 1.15;
+    color: var(--text);
+    letter-spacing: 0.04em;
+    white-space: nowrap;
     text-align: center;
   }
 
@@ -946,10 +948,13 @@
 
   // ─── GPS location ─────────────────────────────────────────────────────────
   function useGPS() {
-    if (!navigator.geolocation) { showZipPrompt('Geolocation not supported'); return; }
+    if (!navigator.geolocation) { useSavedPlace('Geolocation not supported'); return; }
     navigator.geolocation.getCurrentPosition(
       async pos => {
         const { latitude: lat, longitude: lon } = pos.coords;
+        // Location works again, so a typed-in city is no longer needed
+        localStorage.removeItem('nightstand_zip');
+        localStorage.removeItem('nightstand_city');
         try {
           const res = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}&format=json`);
           const d = await res.json();
@@ -961,27 +966,24 @@
           startWeatherRefresh(() => fetchWeather(lat, lon, ''));
         }
       },
-      () => showZipPrompt('Location access denied — please enter ZIP'),
+      () => useSavedPlace('Location not available — please enter a city or ZIP'),
       { timeout: 6000 }
     );
   }
 
-  // ─── Startup ──────────────────────────────────────────────────────────────
-  async function init() {
-    // Check saved ZIP first
+  // Location failed: use the last typed-in city if there is one, otherwise ask
+  async function useSavedPlace(errorMsg) {
     const savedZip = localStorage.getItem('nightstand_zip');
     const savedCity = localStorage.getItem('nightstand_city');
     if (savedZip) {
       try {
-        const loc = await lookupZip(savedZip);
+        const loc = await lookupPlace(savedZip);
         await fetchWeather(loc.lat, loc.lon, savedCity || loc.name);
         startWeatherRefresh(() => fetchWeather(loc.lat, loc.lon, savedCity || loc.name));
         return;
       } catch (e) { /* fall through */ }
     }
-
-    // Try geolocation
-    useGPS();
+    showZipPrompt(errorMsg);
   }
 
   // Small "change location" button
@@ -1017,7 +1019,8 @@
 
   requestWakeLock();
 
-  init();
+  // ─── Startup ──────────────────────────────────────────────────────────────
+  useGPS();
 </script>
 </body>
 </html>
