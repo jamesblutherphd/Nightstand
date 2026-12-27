@@ -384,7 +384,7 @@
   <div id="radarContainer"></div>
   <div class="radar-footer">
     <span id="radarTimestamp"></span>
-    <span class="radar-label">Map © OpenStreetMap · Radar © LibreWXR · Tap anywhere to close</span>
+    <span class="radar-label" id="radarCredit">Map © OpenStreetMap · Radar © LibreWXR · Tap anywhere to close</span>
   </div>
 </div>
 
@@ -426,6 +426,7 @@
     const container = document.getElementById('radarContainer');
 
     overlay.classList.add('visible');
+    document.getElementById('radarTimestamp').textContent = 'Loading…';
 
     // Init the map only once, but always refresh radar frames
     if (window._radarMapReady) {
@@ -441,7 +442,8 @@
 
     const script = document.createElement('script');
     script.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js';
-    script.onload = () => initRadarMap(container);
+    script.onload = () => { if (!window._radarMap) initRadarMap(container); };
+    script.onerror = showRadarUnavailable;
     document.head.appendChild(script);
   }
 
@@ -455,10 +457,49 @@
     }).addTo(window._radarMap);
 
     window._radarMapReady = true;
-    refreshRadarFrames();
+    // Skip if the radar was closed while the map code was still loading
+    if (document.getElementById('radarOverlay').classList.contains('visible')) refreshRadarFrames();
+  }
+
+  // Radar sources, tried in order. RainViewer is the backup: it has no forecast
+  // frames and its images stop at zoom 7, so it loops the past hour instead.
+  const RADAR_SOURCES = [
+    { url: 'https://api.librewxr.net/public/weather-maps.json', host: 'https://api.librewxr.net',
+      pastFrames: 3, color: 7, maxNativeZoom: 9, credit: 'Radar © LibreWXR' },
+    { url: 'https://api.rainviewer.com/public/weather-maps.json', host: 'https://tilecache.rainviewer.com',
+      pastFrames: 7, color: 2, maxNativeZoom: 7, credit: 'Backup radar © RainViewer (past hour, no forecast)' }
+  ];
+  const RADAR_TIMEOUT_MS = 8000;
+  let radarRequestId = 0;            // so a slow reply can't start a loop after closing or reopening
+
+  function showRadarUnavailable() {
+    document.getElementById('radarTimestamp').textContent = 'Radar unavailable';
+  }
+
+  // Resolves to { source, host, past, nowcast } from the first source that works
+  async function fetchRadarFrames() {
+    for (const source of RADAR_SOURCES) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), RADAR_TIMEOUT_MS);
+      try {
+        const res = await fetch(source.url, { signal: controller.signal });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        const past = (data.radar.past || []).slice(-source.pastFrames);
+        const nowcast = data.radar.nowcast || [];
+        if (past.length + nowcast.length) return { source, host: data.host || source.host, past, nowcast };
+      } catch (e) {
+        console.warn('Radar source failed:', source.url, e);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    throw new Error('No radar source available');
   }
 
   function refreshRadarFrames() {
+    const requestId = ++radarRequestId;
+
     // Stop any existing animation
     if (window._radarAnimStop) window._radarAnimStop();
 
@@ -470,27 +511,24 @@
 
     document.getElementById('radarTimestamp').textContent = 'Loading…';
 
-    fetch('https://api.librewxr.net/public/weather-maps.json')
-      .then(r => r.json())
-      .then(data => {
-        const host = data.host || 'https://api.librewxr.net';
-        const past = data.radar.past || [];
-        const nowcast = data.radar.nowcast || [];
+    fetchRadarFrames()
+      .then(({ source, host, past, nowcast }) => {
+        if (requestId !== radarRequestId) return;
 
-        // Last 3 past frames + all nowcast frames so loop goes current → future
-        const frames = [...past.slice(-3), ...nowcast];
-
-        if (!frames.length) return;
+        // Recent past frames + all nowcast frames so loop goes current → future
+        const frames = [...past, ...nowcast];
+        document.getElementById('radarCredit').textContent =
+          `Map © OpenStreetMap · ${source.credit} · Tap anywhere to close`;
 
         // Start at the last real (past) frame — most current actual radar
-        let currentFrame = Math.min(past.slice(-3).length - 1, frames.length - 1);
+        let currentFrame = Math.max(past.length - 1, 0);
         let animInterval = null;
 
         // Pre-create all tile layers
         frames.forEach((frame, i) => {
           const layer = L.tileLayer(
-            `${host}${frame.path}/256/{z}/{x}/{y}/7/1_1.png`,
-            { opacity: 0, maxZoom: 18, maxNativeZoom: 9 }
+            `${host}${frame.path}/256/{z}/{x}/{y}/${source.color}/1_1.png`,
+            { opacity: 0, maxZoom: 18, maxNativeZoom: source.maxNativeZoom }
           ).addTo(window._radarMap);
           window._radarLayers.push(layer);
         });
@@ -501,7 +539,7 @@
 
           // Update timestamp label
           const ts = new Date(frames[idx].time * 1000);
-          const isNowcast = idx >= Math.min(past.slice(-3).length, frames.length - nowcast.length);
+          const isNowcast = idx >= past.length;
           const label = isNowcast ? '▶ Forecast ' : '● ';
           document.getElementById('radarTimestamp').textContent =
             label + ts.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -516,12 +554,16 @@
         }, 800);
 
         window._radarAnimStop = () => clearInterval(animInterval);
+      })
+      .catch(() => {
+        if (requestId === radarRequestId) showRadarUnavailable();
       });
   }
 
   function closeRadar() {
     const overlay = document.getElementById('radarOverlay');
     overlay.classList.remove('visible');
+    radarRequestId++;
     if (window._radarAnimStop) window._radarAnimStop();
   }
 
